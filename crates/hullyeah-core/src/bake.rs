@@ -814,6 +814,7 @@ pub fn bake_pbr_maps_with_options(
         ao_png,
         albedo_png,
         orm_png,
+        exclude_slots: Vec::new(),
     })
 }
 

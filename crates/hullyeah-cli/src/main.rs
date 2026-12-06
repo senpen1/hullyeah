@@ -114,6 +114,7 @@ fn run_eval(args: &[String]) {
     let mut in_unit_scale = 1.0_f64;
     let mut out_unit_scale = 1.0_f64;
     let mut out_fmt_override: Option<String> = None;
+    let mut exclude_slots: Option<Vec<String>> = None;
 
     let mut inline_chunks: Vec<String> = Vec::new();
     let mut script_path: Option<String> = None;
@@ -149,6 +150,10 @@ fn run_eval(args: &[String]) {
                 out_unit_scale = 1.0 / m; // meters -> target output CAD unit (e.g. mm => *1000)
             }
             "--out-fmt" => out_fmt_override = Some(require_arg(args, &mut i, "--out-fmt")),
+            "--exclude-slots" => {
+                let v = require_arg(args, &mut i, "--exclude-slots");
+                exclude_slots = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+            }
             "-e" | "--exec" | "--pipe" => {
                 inline_chunks.push(require_arg(args, &mut i, "-e"));
             }
@@ -250,13 +255,21 @@ fn run_eval(args: &[String]) {
     }
 
     // 4) Prepare export state (applying optional `--out-unit` conversion cleanly on a clone)
-    let export_state: AssetState = if (out_unit_scale - 1.0).abs() > 1e-12 {
+    let mut export_state: AssetState = if (out_unit_scale - 1.0).abs() > 1e-12 {
         let mut cloned = (*session.asset).clone();
         scale_asset_uniform(&mut cloned, out_unit_scale);
         cloned
     } else {
         (*session.asset).clone()
     };
+    // `--exclude-slots a,b`: same as bake_maps(exclude_slots="a,b"), applied to the baked export
+    if let Some(ref ex) = exclude_slots {
+        if let Some(ref mut br) = export_state.bake_report {
+            Arc::make_mut(br).exclude_slots = ex.clone();
+        } else if !quiet {
+            eprintln!("WARN: --exclude-slots has no effect without bake_maps");
+        }
+    }
 
     // 5) Write all requested outputs (supporting `-` for pure stdout streaming!)
     for (fmt_tag, dest) in outputs {
@@ -534,6 +547,7 @@ USAGE:
 
 STREAMING & EXPORTS (pass `-` as path to stream raw bytes to stdout; diagnostics route to stderr):
   --out <file|-> [--out-fmt <fmt>] Auto-detects format by extension (or --out-fmt / glb for `-`)
+  --exclude-slots a,b              Baked GLB: keep these material slots as separate primitives
   --glb <file|-> [--quantize]      Export glTF 2.0 (multi-part + PBR/ORM + LODs + UCX_*; --quantize uses KHR_mesh_quantization)
   --obj <file|->                   Export Wavefront OBJ with UVs, groups & usemtl materials
   --stl <file|->                   Export binary STL
