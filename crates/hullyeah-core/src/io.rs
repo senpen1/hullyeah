@@ -994,7 +994,40 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             }
         }
     }
-    let hull_mat_idx: usize = if is_baked || unbaked_mats.is_empty() { 1 } else { unbaked_mats.len() };
+    // Baked export with `exclude_slots`: listed slots keep their own glTF material (index 1..) and
+    // primitive; all other slots fall through to the merged baked material (index 0).
+    let mut excluded_mats: Vec<PbrMaterial> = Vec::new();
+    if is_baked && asset.mesh.has_materials() {
+        if let Some(ref br) = asset.bake_report {
+            if !br.exclude_slots.is_empty() {
+                let mut register_excl = |mi: u16, mats: &[PbrMaterial]| {
+                    let Some(m) = mats.get(mi as usize) else { return };
+                    if br.exclude_slots.iter().any(|s| s == &m.name) && !mat_remap.contains_key(&mi) {
+                        mat_remap.insert(mi, 1 + excluded_mats.len());
+                        excluded_mats.push(m.clone());
+                    }
+                };
+                for &mi in &asset.mesh.tri_mat {
+                    register_excl(mi, &asset.mesh.materials);
+                }
+                for (_, lod_m) in asset.lods.iter() {
+                    if lod_m.has_materials() {
+                        for &mi in &lod_m.tri_mat {
+                            register_excl(mi, &lod_m.materials);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let use_tri_mats = (!is_baked && !unbaked_mats.is_empty()) || (is_baked && !excluded_mats.is_empty());
+    let hull_mat_idx: usize = if is_baked {
+        1 + excluded_mats.len()
+    } else if unbaked_mats.is_empty() {
+        1
+    } else {
+        unbaked_mats.len()
+    };
 
     let pack_indexed = |name: String,
                         verts: &[Vec3],
@@ -1106,7 +1139,7 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         for &pid in &part_ids {
             let sub = asset.mesh.extract_part_mesh(pid);
             let sub_uv = if sub.has_uvs() { Some(sub.uvs.as_slice()) } else { None };
-            let sub_mat = if !is_baked && !unbaked_mats.is_empty() && sub.has_materials() {
+            let sub_mat = if use_tri_mats && sub.has_materials() {
                 Some(sub.tri_mat.as_slice())
             } else {
                 None
@@ -1115,7 +1148,7 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         }
     } else {
         let uv_opt = if asset.mesh.has_uvs() { Some(asset.mesh.uvs.as_slice()) } else { None };
-        let mat_slice = if !is_baked && !unbaked_mats.is_empty() { Some(asset.mesh.tri_mat.as_slice()) } else { None };
+        let mat_slice = if use_tri_mats { Some(asset.mesh.tri_mat.as_slice()) } else { None };
         packs.push(pack_indexed(asset.mesh.name.clone(), &asset.mesh.verts, &asset.mesh.tris, uv_opt, mat_slice, 0));
     }
 
@@ -1126,7 +1159,7 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             for &pid in &lod_parts {
                 let sub = lod_m.extract_part_mesh(pid);
                 let sub_uv = if sub.has_uvs() { Some(sub.uvs.as_slice()) } else { None };
-                let sub_mat = if !is_baked && !unbaked_mats.is_empty() && sub.has_materials() {
+                let sub_mat = if use_tri_mats && sub.has_materials() {
                     Some(sub.tri_mat.as_slice())
                 } else {
                     None
@@ -1142,7 +1175,7 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             }
         } else {
             let lod_uv = if lod_m.has_uvs() { Some(lod_m.uvs.as_slice()) } else { None };
-            let lod_mat = if !is_baked && !unbaked_mats.is_empty() && lod_m.has_materials() {
+            let lod_mat = if use_tri_mats && lod_m.has_materials() {
                 Some(lod_m.tri_mat.as_slice())
             } else {
                 None
@@ -1475,6 +1508,15 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         materials_json.push(format!(
             r#"{{"name":{mname},"pbrMetallicRoughness":{{{pbr_base}}},"normalTexture":{{"index":0}},"occlusionTexture":{{"index":1,"strength":1.0}}{em}}}"#
         ));
+        for m in &excluded_mats {
+            let mname = json_escape_str(&m.name);
+            let em = fmt_emissive(m.emissive);
+            materials_json.push(format!(
+                r#"{{"name":{mname},"pbrMetallicRoughness":{{"baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}}}{em}}}"#,
+                m.base_color[0], m.base_color[1], m.base_color[2], m.base_color[3],
+                m.metallic, m.roughness
+            ));
+        }
     } else if !unbaked_mats.is_empty() {
         for m in &unbaked_mats {
             let mname = json_escape_str(&m.name);

@@ -1258,15 +1258,36 @@ fn exec_pipe(asset: &mut AssetState, stmt: &str, asserts: &mut Vec<String>) -> R
                     _ => AoMode::FastSdf,
                 };
                 let use_gpu = opt_bool(&call, "gpu")?.unwrap_or(false);
-                let high = asset.high_mesh.as_deref().unwrap_or(&asset.mesh);
+                // vertex_colors=false: COLOR_0 is data (e.g. forma --vertex-masks), not a base-colour tint
+                let use_vc = opt_bool(&call, "vertex_colors")?.unwrap_or(true);
+                let high_src = asset.high_mesh.as_deref().unwrap_or(&asset.mesh);
+                let no_vc = |m: &Mesh| {
+                    let mut c = m.clone();
+                    c.colors.clear();
+                    c
+                };
+                let (low_nc, high_nc);
+                let (low, high) = if use_vc || !(asset.mesh.has_colors() || high_src.has_colors()) {
+                    (&asset.mesh, high_src)
+                } else {
+                    low_nc = no_vc(&asset.mesh);
+                    high_nc = no_vc(high_src);
+                    (&low_nc, &high_nc)
+                };
                 let br = bake_pbr_maps_with_options(
-                    &asset.mesh,
+                    low,
                     high,
                     res,
                     samples,
                     ao_mode,
                     use_gpu,
                 )?;
+                let mut br = br;
+                // exclude_slots="cr_lamp_L,cr_lamp_R" keeps those material slots as separate primitives
+                if let Some(v) = call.kw.get("exclude_slots").or(call.kw.get("exclude")) {
+                    let list = v.as_str().map_err(|e| format!("bake_maps exclude_slots: {e}"))?;
+                    br.exclude_slots = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                }
                 asset.bake_report = Some(Arc::new(br));
             }
             "decompose" | "hulls" => {
@@ -1540,6 +1561,27 @@ nl          ::= ("\r"? "\n" ws)+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bake_vertex_colors_false_keeps_color0_out_of_albedo() {
+        let mut s = Session::new();
+        let out = s.eval("m = scan_fixture(\"statue\", subdiv=4, noise=0.0, holes=0, floaters=0, flip=0.0, scale=1) | weld(eps=1e-4) | uv_pack(angle=45, margin=0.01)
+", true);
+        assert!(out.ok, "{}", out.summary);
+        let mut a = (*s.asset).clone();
+        a.mesh.colors = vec![[0.1, 1.0, 0.1, 1.0]; a.mesh.verts.len()];
+        s.asset = Arc::new(a);
+        let snap = s.asset.clone();
+        assert!(s.eval("bake_maps(res=32, samples=4)
+", true).ok);
+        let tinted = s.asset.bake_report.as_ref().unwrap().albedo_png.clone();
+        assert!(tinted.is_some(), "default bake multiplies COLOR_0 into the albedo (glTF semantics)");
+        s.asset = snap;
+        assert!(s.eval("bake_maps(res=32, samples=4, vertex_colors=false)
+", true).ok);
+        let plain = s.asset.bake_report.as_ref().unwrap().albedo_png.clone();
+        assert_ne!(plain, tinted, "vertex_colors=false must ignore COLOR_0");
+    }
 
     #[test]
     fn dsl_full_genai_conditioning_pipeline_and_strict_rollback() {
