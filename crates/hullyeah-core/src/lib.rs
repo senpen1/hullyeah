@@ -553,6 +553,20 @@ mod tests {
         assert!(glb_str.contains("\"baseColorTexture\""), "baked multi-material GLB must embed baseColorTexture");
         assert!(glb_str.contains("\"metallicRoughnessTexture\""), "baked multi-material GLB must embed metallicRoughnessTexture (ORM)");
         assert!(glb_str.contains("\"normalTexture\"") && glb_str.contains("\"occlusionTexture\""));
+        assert!(!glb_str.contains("\"rubber_grip\""), "default bake merges every slot");
+
+        // 5) exclude_slots: `rubber_grip` keeps its own material + primitive, the rest merges into asset_baked_pbr
+        let mut excl = baked_asset.clone();
+        Arc::make_mut(excl.bake_report.as_mut().unwrap()).exclude_slots = vec!["rubber_grip".into()];
+        let excl_glb = export_glb(&excl, false);
+        let ex_str = String::from_utf8_lossy(&excl_glb);
+        assert!(ex_str.contains("\"asset_baked_pbr\""), "non-excluded slots still merge");
+        assert!(ex_str.contains("\"rubber_grip\""), "excluded slot name must survive into the GLB");
+        assert!(!ex_str.contains("\"anodized_teal\""), "non-excluded slot must not survive");
+        let back = parse_glb(&excl_glb, "excl").unwrap();
+        assert_eq!(back.used_material_count(), 2, "baked + excluded = 2 materials");
+        let rub = back.materials.iter().find(|m| m.name == "rubber_grip").expect("rubber_grip reloaded");
+        assert!((rub.roughness - 0.90).abs() < 1e-3);
     }
 
     #[test]

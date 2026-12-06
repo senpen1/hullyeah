@@ -543,6 +543,10 @@ pub struct BakeReport {
     pub albedo_png: Option<Vec<u8>>,
     /// Packed glTF 2.0 ORM PNG (`R = AO`, `G = Roughness`, `B = Metallic`).
     pub orm_png: Option<Vec<u8>>,
+    /// Material slot names kept out of the merged `asset_baked_pbr` atlas material on GLB export:
+    /// their triangles stay separate primitives with the original material (e.g. blinking lamps).
+    /// Empty (default) = every slot merges into the baked material.
+    pub exclude_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
