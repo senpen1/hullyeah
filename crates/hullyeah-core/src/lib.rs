@@ -442,6 +442,8 @@ mod tests {
                 roughness: 0.25,
                 emissive: [0.0, 0.0, 0.0],
                 albedo_tex: None,
+                alpha_mode: None,
+                transmission: 0.0,
             },
             PbrMaterial {
                 name: "rubber_grip".into(),
@@ -450,6 +452,8 @@ mod tests {
                 roughness: 0.90,
                 emissive: [0.0, 0.0, 0.0],
                 albedo_tex: None,
+                alpha_mode: None,
+                transmission: 0.0,
             },
         ];
         high.tri_mat = high
@@ -567,6 +571,24 @@ mod tests {
         assert_eq!(back.used_material_count(), 2, "baked + excluded = 2 materials");
         let rub = back.materials.iter().find(|m| m.name == "rubber_grip").expect("rubber_grip reloaded");
         assert!((rub.roughness - 0.90).abs() < 1e-3);
+
+        // 6) an excluded glass-like slot keeps alphaMode + KHR_materials_transmission + alpha through the bake
+        let mut glassy = excl.clone();
+        for m in glassy.mesh.materials.iter_mut().filter(|m| m.name == "rubber_grip") {
+            m.base_color[3] = 0.25;
+            m.alpha_mode = Some("BLEND".into());
+            m.transmission = 0.9;
+        }
+        let g_glb = export_glb(&glassy, false);
+        let g_str = String::from_utf8_lossy(&g_glb);
+        assert!(g_str.contains("\"alphaMode\":\"BLEND\""), "alphaMode must survive");
+        assert!(g_str.contains("\"extensionsUsed\":[\"KHR_materials_transmission\"]"));
+        let g_back = parse_glb(&g_glb, "glassy").unwrap();
+        let gm = g_back.materials.iter().find(|m| m.name == "rubber_grip").expect("glassy slot reloaded");
+        assert_eq!(gm.alpha_mode.as_deref(), Some("BLEND"));
+        assert!((gm.transmission - 0.9).abs() < 1e-3 && (gm.base_color[3] - 0.25).abs() < 1e-3);
+        let opaque = back.materials.iter().find(|m| m.name == "rubber_grip").unwrap();
+        assert!(opaque.alpha_mode.is_none() && opaque.transmission == 0.0, "opaque slots stay opaque");
     }
 
     #[test]
