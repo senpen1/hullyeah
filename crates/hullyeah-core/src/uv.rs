@@ -595,11 +595,13 @@ fn pack_maxrects(
         placements[ci] = Placement { x: placed.x, y: placed.y, rotated };
 
         let mut next_free = Vec::with_capacity(free.len() + 4);
+        let mut new_idx: Vec<usize> = Vec::new(); // split pieces; untouched rects are already prune-clean
         for fr in &free {
             if !rects_intersect(*fr, placed) {
                 next_free.push(*fr);
                 continue;
             }
+            let first_new = next_free.len();
             if placed.x > fr.x + 1e-9 && placed.x < fr.x + fr.w {
                 next_free.push(Rect { x: fr.x, y: fr.y, w: placed.x - fr.x, h: fr.h });
             }
@@ -614,7 +616,10 @@ fn pack_maxrects(
                 let ny = placed.y + placed.h;
                 next_free.push(Rect { x: fr.x, y: ny, w: fr.w, h: fr.y + fr.h - ny });
             }
+            new_idx.extend(first_new..next_free.len());
         }
+        let mut is_new = vec![false; next_free.len()];
+        for &k in &new_idx { is_new[k] = true; }
 
         free.clear();
         for i in 0..next_free.len() {
@@ -622,15 +627,17 @@ fn pack_maxrects(
             if a.w <= 1e-7 || a.h <= 1e-7 {
                 continue;
             }
-            let mut contained = false;
-            for j in 0..next_free.len() {
-                if i != j && rect_contains(next_free[j], a) {
-                    if !rect_contains(a, next_free[j]) || j < i {
-                        contained = true;
-                        break;
-                    }
-                }
-            }
+            // Rects kept from the previous (already pruned) free list never contain each other, so an
+            // untouched rect only needs checking against the new split pieces: O(F*k) instead of O(F^2)
+            // per placement, identical result (1,247-chart asset: uv_pack 56 s before this change).
+            let dominated = |j: usize| {
+                i != j && rect_contains(next_free[j], a) && (!rect_contains(a, next_free[j]) || j < i)
+            };
+            let contained = if is_new[i] {
+                (0..next_free.len()).any(dominated)
+            } else {
+                new_idx.iter().any(|&j| dominated(j))
+            };
             if !contained {
                 free.push(a);
             }
