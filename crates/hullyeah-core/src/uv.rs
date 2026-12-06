@@ -55,16 +55,25 @@ pub fn unwrap_and_pack_uvs(mesh: &mut Mesh, max_angle_deg: f64, margin: f64) -> 
     let mut best_uvs: Vec<[Vec2; 3]> = Vec::new();
     let mut best_rep = UvReport { charts: 0, coverage: 0.0, overlapping_charts: 0, texel_cv: 0.0 };
 
-    for &ci in order.iter().take(2) {
-        let (uvs, rep, _) = unwrap_with_precomputed(
-            mesh,
-            &normals,
-            &areas,
-            &edge_tris,
-            max_angle_deg,
-            margin,
-            UV_CONFIGS[ci],
-        );
+    // The two candidate configs are independent: evaluate them on scoped threads, then pick the
+    // winner in the same order as the old sequential loop (identical result).
+    let m: &Mesh = mesh;
+    let cands: Vec<(Vec<[Vec2; 3]>, UvReport)> = std::thread::scope(|s| {
+        let hs: Vec<_> = order
+            .iter()
+            .take(2)
+            .map(|&ci| {
+                let (normals, areas, edge_tris) = (&normals, &areas, &edge_tris);
+                s.spawn(move || {
+                    let (uvs, rep, _) =
+                        unwrap_with_precomputed(m, normals, areas, edge_tris, max_angle_deg, margin, UV_CONFIGS[ci]);
+                    (uvs, rep)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("uv config thread")).collect()
+    });
+    for (uvs, rep) in cands {
         let obj = rep.coverage - 0.08 * rep.texel_cv;
         if obj > best_obj {
             best_obj = obj;
@@ -133,7 +142,10 @@ fn unwrap_with_precomputed(
         let mut v_deg = vec![0usize; mesh.verts.len()];
         let mut edge_len_sum = 0.0;
         let mut edge_len_cnt = 0usize;
-        for &(u, v) in edge_tris.keys() {
+        // sorted edge order: HashMap iteration is randomised per process, and float sums depend on order
+        let mut keys: Vec<(usize, usize)> = edge_tris.keys().copied().collect();
+        keys.sort_unstable();
+        for &(u, v) in &keys {
             v_deg[u] += 1;
             v_deg[v] += 1;
             edge_len_sum += (mesh.verts[v] - mesh.verts[u]).len();
@@ -169,6 +181,10 @@ fn unwrap_with_precomputed(
                 adj[ts[1]].push((ts[0], 0.0));
             }
         }
+    }
+    // Neighbour order steers the chart flood fill; fix it so the same mesh always gives the same charts.
+    for a in &mut adj {
+        a.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     }
 
     // Seed flood-fill from largest-area triangles first so major surfaces form coherent charts
@@ -336,23 +352,38 @@ fn unwrap_with_precomputed(
     let mut best_side = f64::INFINITY;
     let mut best_placements: Vec<Placement> = Vec::new();
 
-    for order in [&order_area, &order_max, &order_perim, &order_height] {
-        let mut side = (total_box_area.sqrt() * 1.02).max(max_dim / (1.0 - 2.0 * margin).max(0.5));
-        while pack_maxrects(&charts, order, side, margin, cfg.pack_rule).is_none() {
-            side *= 1.18;
-        }
-        let mut lo = (side / 1.18).max(max_dim);
-        let mut hi = side;
-        for _ in 0..14 {
-            let mid = 0.5 * (lo + hi);
-            if pack_maxrects(&charts, order, mid, margin, cfg.pack_rule).is_some() {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
+    // Each sort order's side search is independent: run the four on scoped threads and reduce in the
+    // original order with the original `hi < best_side` test, so the chosen packing is unchanged.
+    let rule = cfg.pack_rule;
+    let per_order: Vec<(f64, Option<Vec<Placement>>)> = std::thread::scope(|s| {
+        let charts = &charts;
+        let hs: Vec<_> = [&order_area, &order_max, &order_perim, &order_height]
+            .into_iter()
+            .map(|order| {
+                s.spawn(move || {
+                    let mut side = (total_box_area.sqrt() * 1.02).max(max_dim / (1.0 - 2.0 * margin).max(0.5));
+                    while pack_maxrects(charts, order, side, margin, rule).is_none() {
+                        side *= 1.18;
+                    }
+                    let mut lo = (side / 1.18).max(max_dim);
+                    let mut hi = side;
+                    for _ in 0..14 {
+                        let mid = 0.5 * (lo + hi);
+                        if pack_maxrects(charts, order, mid, margin, rule).is_some() {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    (hi, pack_maxrects(charts, order, hi, margin, rule))
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("uv pack thread")).collect()
+    });
+    for (hi, pl) in per_order {
         if hi < best_side {
-            if let Some(pl) = pack_maxrects(&charts, order, hi, margin, cfg.pack_rule) {
+            if let Some(pl) = pl {
                 best_side = hi;
                 best_placements = pl;
             }

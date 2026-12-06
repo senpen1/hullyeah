@@ -66,6 +66,10 @@ pub struct PbrMaterial {
     pub emissive: [f32; 3],
     /// Optional embedded baseColor/albedo texture belonging to this material.
     pub albedo_tex: Option<Arc<Texture2D>>,
+    /// glTF `alphaMode` read from the source (`"BLEND"` / `"MASK"`); `None` = OPAQUE.
+    pub alpha_mode: Option<String>,
+    /// `KHR_materials_transmission.transmissionFactor` read from the source (0 = none).
+    pub transmission: f32,
 }
 
 impl Default for PbrMaterial {
@@ -77,6 +81,8 @@ impl Default for PbrMaterial {
             roughness: 0.6,
             emissive: [0.0, 0.0, 0.0],
             albedo_tex: None,
+            alpha_mode: None,
+            transmission: 0.0,
         }
     }
 }

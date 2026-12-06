@@ -633,6 +633,16 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                     ]
                 })
                 .unwrap_or([0.0, 0.0, 0.0]);
+            let alpha_mode = jm
+                .get("alphaMode")
+                .and_then(|v| v.as_str())
+                .filter(|m| *m == "BLEND" || *m == "MASK")
+                .map(str::to_string);
+            let transmission = jm
+                .get("extensions")
+                .and_then(|e| e.get("KHR_materials_transmission"))
+                .map(|t| t.get("transmissionFactor").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0) as f32)
+                .unwrap_or(0.0);
             parsed_mats.push(PbrMaterial {
                 name: mname,
                 base_color,
@@ -640,6 +650,8 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 roughness,
                 emissive,
                 albedo_tex,
+                alpha_mode,
+                transmission,
             });
         }
     }
@@ -1423,6 +1435,21 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         }
     };
 
+    // Factor-only materials (unbaked slots, `exclude_slots` survivors) keep the source alphaMode and
+    // KHR_materials_transmission, so glass / smoked acrylic stay see-through after the bake.
+    let mut uses_transmission = false;
+    let mut fmt_alpha = |m: &PbrMaterial| -> String {
+        let mut s = String::new();
+        if let Some(ref mode) = m.alpha_mode {
+            s.push_str(&format!(r#","alphaMode":{}"#, json_escape_str(mode)));
+        }
+        if m.transmission > 0.0 {
+            uses_transmission = true;
+            s.push_str(&format!(r#","extensions":{{"KHR_materials_transmission":{{"transmissionFactor":{:.4}}}}}"#, m.transmission));
+        }
+        s
+    };
+
     // Build glTF materials[] & optional embedded PBR Normal / ORM / AO / Albedo PNG textures
     let mut textures_chunk = String::new();
     let mut materials_json: Vec<String> = Vec::new();
@@ -1511,8 +1538,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         for m in &excluded_mats {
             let mname = json_escape_str(&m.name);
             let em = fmt_emissive(m.emissive);
+            let al = fmt_alpha(m);
             materials_json.push(format!(
-                r#"{{"name":{mname},"pbrMetallicRoughness":{{"baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}}}{em}}}"#,
+                r#"{{"name":{mname},"pbrMetallicRoughness":{{"baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}}}{em}{al}}}"#,
                 m.base_color[0], m.base_color[1], m.base_color[2], m.base_color[3],
                 m.metallic, m.roughness
             ));
@@ -1521,8 +1549,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         for m in &unbaked_mats {
             let mname = json_escape_str(&m.name);
             let em = fmt_emissive(m.emissive);
+            let al = fmt_alpha(m);
             materials_json.push(format!(
-                r#"{{"name":{mname},"pbrMetallicRoughness":{{"baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}}}{em}}}"#,
+                r#"{{"name":{mname},"pbrMetallicRoughness":{{"baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}}}{em}{al}}}"#,
                 m.base_color[0], m.base_color[1], m.base_color[2], m.base_color[3],
                 m.metallic, m.roughness
             ));
@@ -1539,10 +1568,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
 
     while bin.len() % 4 != 0 { bin.push(0); }
 
-    let ext_chunk = if quantize {
-        r#""extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"#
-    } else {
-        ""
+    let ext_chunk = match (quantize, uses_transmission) {
+        (true, false) => r#""extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"#,
+        (true, true) => r#""extensionsUsed":["KHR_mesh_quantization","KHR_materials_transmission"],"extensionsRequired":["KHR_mesh_quantization"],"#,
+        (false, true) => r#""extensionsUsed":["KHR_materials_transmission"],"#,
+        (false, false) => "",
     };
 
     let json = format!(

@@ -1266,9 +1266,16 @@ fn exec_pipe(asset: &mut AssetState, stmt: &str, asserts: &mut Vec<String>) -> R
                     c.colors.clear();
                     c
                 };
+                // Keep low and high the SAME reference when they were the same mesh: the baker takes its
+                // own-triangle fast path only when `ptr::eq(low, high)`; two clones would send it to ray
+                // projection, which picks up nested shells (label bands over cans) as the colour source.
                 let (low_nc, high_nc);
+                let shared = std::ptr::eq(high_src, &asset.mesh);
                 let (low, high) = if use_vc || !(asset.mesh.has_colors() || high_src.has_colors()) {
                     (&asset.mesh, high_src)
+                } else if shared {
+                    low_nc = no_vc(&asset.mesh);
+                    (&low_nc, &low_nc)
                 } else {
                     low_nc = no_vc(&asset.mesh);
                     high_nc = no_vc(high_src);
@@ -1581,6 +1588,16 @@ mod tests {
 ", true).ok);
         let plain = s.asset.bake_report.as_ref().unwrap().albedo_png.clone();
         assert_ne!(plain, tinted, "vertex_colors=false must ignore COLOR_0");
+        // ...and must bake exactly like the same mesh without COLOR_0 (same-mesh fast path kept)
+        let mut nc = (*s.asset).clone();
+        nc.mesh.colors.clear();
+        nc.bake_report = None;
+        s.asset = Arc::new(nc);
+        assert!(s.eval("| bake_maps(res=32, samples=4)
+", true).ok);
+        let reference = s.asset.bake_report.as_ref().unwrap();
+        let ours = plain.clone();
+        assert_eq!(ours, reference.albedo_png, "vertex_colors=false bake must equal a colour-less bake");
     }
 
     #[test]
